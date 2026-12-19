@@ -179,7 +179,7 @@ cd IsaacLab && GO2_RUNS=30 LD_PRELOAD=/lib/aarch64-linux-gnu/libgomp.so.1 uv run
 ```
 
 `scenes/arena.py` is the generator the scene was made with. The layout was read from photos of the real courses
-and the tilted-tiles floor comes from the organisers' CAD file; neither is included, so the generator does not
+and the tilted-tiles floor comes from a CAD model made by students; neither is included, so the generator does not
 run as is.
 
 ## Limitations
