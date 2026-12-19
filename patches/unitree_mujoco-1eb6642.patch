@@ -1,0 +1,13 @@
+diff --git a/simulate/config.yaml b/simulate/config.yaml
+index ba10638..d14d76c 100644
+--- a/simulate/config.yaml
++++ b/simulate/config.yaml
+@@ -1,7 +1,7 @@
+ robot: "go2"  # Robot name, "go2", "b2", "b2w", "h1", "go2w", "g1", "h2", "as2"
+ robot_scene: "scene.xml" # Robot scene, /unitree_robots/[robot]/scene.xml 
+ 
+-domain_id: 1  # Domain id
++domain_id: 0  # Domain id (local change: go2_ctrl from unitree_rl_lab uses domain 0)
+ interface: "lo" # Interface 
+ # DDS IDL type: -1 auto, 0 unitree_go, 1 unitree_hg. Auto selects unitree_hg for as2.
+ idl_type: -1

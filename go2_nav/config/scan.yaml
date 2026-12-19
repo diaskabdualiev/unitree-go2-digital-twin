@@ -1,0 +1,15 @@
+# Flat 2D scan for SLAM and navigation, cut out of the 3D lidar cloud.
+pointcloud_to_laserscan:
+  ros__parameters:
+    target_frame: base_footprint   # level frame on the floor: the cut does not tilt with the body
+    transform_tolerance: 0.05
+    min_height: 0.10               # above the floor [m]: lower points are floor and its noise
+    max_height: 0.70               # anything the robot (0.4 m tall plus lidar) could run into
+    angle_min: -3.14159
+    angle_max: 3.14159
+    angle_increment: 0.0062832     # 0.36 deg, the lidar's horizontal step
+    scan_time: 0.1
+    range_min: 0.35                # skip returns from the robot itself
+    range_max: 30.0
+    use_inf: true
+    inf_epsilon: 1.0

@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Go2 Delivery</title>
+<style>
+  :root { --bg:#0f1318; --card:#181e26; --line:#2a323d; --text:#e9edf2; --dim:#8b96a5; --go:#22c55e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.35 "Ubuntu Sans","Ubuntu","DejaVu Sans",sans-serif; }
+  .app { display:grid; grid-template-columns:340px 1fr; gap:18px; padding:18px; height:100vh; }
+  .side { display:flex; flex-direction:column; gap:14px; min-height:0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  h1 { font-size:21px; margin:0 0 2px; } .sub { color:var(--dim); font-size:13px; }
+  h2 { font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--dim); margin:0 0 10px; font-weight:600; }
+  .rooms { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .room { border:2px solid var(--line); background:#1d242d; color:var(--text); border-radius:10px; padding:9px 10px; text-align:left;
+          cursor:pointer; font:inherit; }
+  .room b { display:flex; align-items:center; gap:7px; font-size:16px; } .room span { color:var(--dim); font-size:12px; }
+  .dot { width:11px; height:11px; border-radius:3px; display:inline-block; }
+  .room.sel { border-color:var(--go); background:#16281d; }
+  .btn { margin-top:12px; width:100%; border:0; border-radius:10px; padding:12px; font:600 16px inherit; background:var(--go); color:#06210f; cursor:pointer; }
+  .btn:disabled { background:#2a323d; color:#6b7684; cursor:default; }
+  .steps { list-style:none; margin:0; padding:0; } .steps li { display:flex; gap:10px; align-items:center; padding:5px 0; color:#5d6876; }
+  .steps i { width:18px; height:18px; border-radius:50%; border:2px solid #3a4452; flex:none; display:block; }
+  .steps li.done { color:var(--dim); } .steps li.done i { background:var(--go); border-color:var(--go); }
+  .steps li.now { color:var(--text); font-weight:600; } .steps li.now i { border-color:var(--go); box-shadow:0 0 0 4px rgba(34,197,94,.22); }
+  .row { display:flex; justify-content:space-between; align-items:baseline; } .big { font-size:26px; font-weight:700; font-variant-numeric:tabular-nums; }
+  .hist { color:var(--dim); font-size:13px; margin-top:8px; }
+  .mapwrap { position:relative; min-height:0; display:flex; align-items:center; justify-content:center; padding:10px; }
+  canvas { max-width:100%; max-height:100%; border-radius:10px; display:block; }
+  /* compact card for the video overlay: ?view=overlay */
+  body.overlay { background:transparent; } body.overlay .app { display:block; padding:0; height:auto; }
+  body.overlay .side { display:none; } body.overlay .mapwrap { padding:8px; border-radius:12px; display:block; }
+  body.overlay .bar { display:flex !important; } .bar { display:none; justify-content:space-between; align-items:center; padding:4px 4px 8px; font-size:15px; font-weight:600; }
+  .bar .big { font-size:18px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="side">
+    <div class="card"><h1>Go2 Delivery</h1><div class="sub">Shop → your room, by a robot dog</div></div>
+    <div class="card"><h2>Deliver to</h2><div class="rooms" id="rooms"></div><button class="btn" id="go" disabled>Deliver</button></div>
+    <div class="card" style="flex:1">
+      <div class="row"><h2>Order</h2><div class="big" id="timer">0:00</div></div>
+      <ul class="steps" id="steps"></ul><div class="hist" id="hist"></div>
+    </div>
+  </div>
+  <div class="card mapwrap"><div><div class="bar"><span id="barText">Waiting for an order</span><span class="big" id="barTimer"></span></div>
+    <canvas id="map" width="900" height="680"></canvas></div></div>
+</div>
+<script>
+const q = new URLSearchParams(location.search);
+if (q.get("view") === "overlay") document.body.classList.add("overlay");
+const showTimer = q.get("timer") !== "0";  // a recorded run may have been simulated slower than real time
+const ROOMS = { room_101:["101","Office","#3373e6"], room_102:["102","Meeting room","#f2bf26"], room_103:["103","Classroom","#d94d4d"], room_201:["201","Lab","#995acc"] };
+// plan.jpg is a top-down render of the scene, 1280 x 720: pixel = centre + (scene - centre) * PX_PER_M
+const PX_PER_M = 25.5, CROP = [190, 20, 900, 680];
+const px = (x, y) => [640 + (x - 16) * PX_PER_M - CROP[0], 360 - (y - 12) * PX_PER_M - CROP[1]];
+const STEPS = [["to_shop","Robot is going to the shop"],["loading","Loading the order"],["to_room","On the way to the room"],
+               ["handover","Handing the order over"],["to_home","Delivered · robot returns to base"]];
+let places = {}, sel = q.get("select") || "", st = null;
+const plan = new Image(); plan.src = "plan.jpg"; plan.onload = draw;
+const $ = id => document.getElementById(id);
+
+for (const [id, [num, what, col]] of Object.entries(ROOMS)) {
+  const b = document.createElement("button"); b.className = "room"; b.dataset.id = id;
+  b.innerHTML = `<b><i class="dot" style="background:${col}"></i>${num}</b><span>${what}</span>`;
+  b.onclick = () => { if (!st || !st.busy) { sel = id; render(); } };
+  $("rooms").appendChild(b);
+}
+$("go").onclick = async () => { await fetch("/api/order", {method:"POST", body:JSON.stringify({room:sel})}); poll(); };
+const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function render() {
+  if (!st) return;
+  const room = st.busy || st.stage === "done" ? st.room : sel;
+  document.querySelectorAll(".room").forEach(b => b.classList.toggle("sel", b.dataset.id === (st.busy ? st.room : sel)));
+  $("go").disabled = st.busy || !sel; $("go").textContent = st.busy ? "Robot is on its way…" : "Deliver";
+  const at = STEPS.findIndex(s => s[0] === st.stage), over = st.stage === "done";
+  $("steps").innerHTML = STEPS.map(([k, text], i) =>
+    `<li class="${over || i < at ? "done" : i === at ? "now" : ""}"><i></i>${k === "to_room" && st.room ? "On the way to room " + ROOMS[st.room][0] : text}</li>`).join("");
+  $("timer").textContent = mmss(st.elapsed || 0); $("barTimer").textContent = showTimer && (st.busy || over) ? mmss(st.elapsed || 0) : "";
+  $("barText").textContent = st.stage === "idle" ? "Waiting for an order" : over ? `Delivered to room ${ROOMS[st.room][0]}` :
+    st.stage === "failed" ? "Order failed" : (STEPS[at] ? (STEPS[at][0] === "to_room" ? "On the way to room " + ROOMS[st.room][0] : STEPS[at][1]) : "");
+  $("hist").textContent = st.history.length ? `Delivered today: ${st.history.filter(h => h.ok).length} of ${st.history.length}` : "";
+  draw(room);
+}
+
+function draw(room) {
+  const c = $("map"), g = c.getContext("2d");
+  if (!plan.complete) return;
+  g.drawImage(plan, CROP[0], CROP[1], CROP[2], CROP[3], 0, 0, c.width, c.height);
+  if (!st) return;
+  const mark = (name, col, label) => { if (!places[name]) return; const [x, y] = px(places[name].x, places[name].y);
+    g.beginPath(); g.arc(x, y, 13, 0, 7); g.fillStyle = col; g.fill(); g.lineWidth = 3; g.strokeStyle = "#fff"; g.stroke();
+    g.font = "bold 15px Ubuntu Sans, DejaVu Sans, sans-serif"; g.lineWidth = 4; g.strokeStyle = "rgba(15,19,24,.85)";
+    g.strokeText(label, x + 19, y + 5); g.fillStyle = "#fff"; g.fillText(label, x + 19, y + 5); };
+  if (typeof room === "string" && ROOMS[room]) { mark("shop_pickup", "#22c55e", "Shop"); mark(room, ROOMS[room][2], "Room " + ROOMS[room][0]); }
+  if (st.trace.length > 1) { g.beginPath(); st.trace.forEach(([x, y], i) => { const p = px(x, y); i ? g.lineTo(p[0], p[1]) : g.moveTo(p[0], p[1]); });
+    g.lineJoin = g.lineCap = "round"; g.lineWidth = 7; g.strokeStyle = "rgba(15,19,24,.55)"; g.stroke(); g.lineWidth = 4; g.strokeStyle = "#22c55e"; g.stroke(); }
+  const [rx, ry] = px(st.x, st.y); g.save(); g.translate(rx, ry); g.rotate(-st.yaw);
+  g.beginPath(); g.moveTo(15, 0); g.lineTo(-10, 9); g.lineTo(-5, 0); g.lineTo(-10, -9); g.closePath();
+  g.fillStyle = st.parcel ? "#f97316" : "#fff"; g.fill(); g.lineWidth = 2.5; g.strokeStyle = "#0f1318"; g.stroke(); g.restore();
+}
+
+async function poll() {
+  const r = q.get("replay");
+  st = await (await fetch("/api/state" + (r ? "?replay=" + r : ""))).json();
+  render(); document.body.dataset.ready = "1";
+}
+fetch("/api/places").then(r => r.json()).then(p => { places = p; poll(); if (!q.get("replay")) setInterval(poll, 300); });
+</script>
+</body>
+</html>

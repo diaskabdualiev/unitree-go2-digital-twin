@@ -1,0 +1,11 @@
+# third-party code and data: fetched and built locally (see README.md)
+/IsaacLab/
+/third_party/
+/assets/
+
+__pycache__/
+*.pyc
+/go2_nav/maps/*.db
+
+# rendered clips for the arena video
+/media/

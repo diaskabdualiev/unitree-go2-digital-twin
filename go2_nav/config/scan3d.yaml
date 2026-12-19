@@ -1,0 +1,17 @@
+# Flat scan for Nav2's obstacle layers, cut from the lidar cloud in the level frame of the body.
+# Heights are relative to the body centre, which is about 0.30 m above the floor when the robot stands:
+# the cut spans roughly 0.10 .. 0.70 m above the floor.
+pointcloud_to_laserscan:
+  ros__parameters:
+    target_frame: base_level
+    transform_tolerance: 0.05
+    min_height: -0.20
+    max_height: 0.40
+    angle_min: -3.14159
+    angle_max: 3.14159
+    angle_increment: 0.0062832
+    scan_time: 0.1
+    range_min: 0.35
+    range_max: 30.0
+    use_inf: true
+    inf_epsilon: 1.0

@@ -1,0 +1,508 @@
+diff --git a/deploy/robots/go2/CMakeLists.txt b/deploy/robots/go2/CMakeLists.txt
+index 0e60ebe..25ade4c 100644
+--- a/deploy/robots/go2/CMakeLists.txt
++++ b/deploy/robots/go2/CMakeLists.txt
+@@ -4,19 +4,39 @@ project(go2_controller)
+ find_package(Boost REQUIRED COMPONENTS program_options)
+ find_package(yaml-cpp REQUIRED)
+ 
++# --- local changes (DGX Spark, aarch64, no system-wide install) ---
++# third_party/ : unitree_sdk2 is installed into third_party/install,
++# ONNX Runtime for aarch64 lives in third_party/onnxruntime-linux-aarch64-1.22.0
++get_filename_component(TP_DIR "${PROJECT_SOURCE_DIR}/../../../.." ABSOLUTE)
++set(SDK_DIR "${TP_DIR}/install" CACHE PATH "unitree_sdk2 install prefix")
++if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
++  set(ORT_DIR "${TP_DIR}/onnxruntime-linux-aarch64-1.22.0" CACHE PATH "ONNX Runtime root")
++else()
++  set(ORT_DIR "${PROJECT_SOURCE_DIR}/../../thirdparty/onnxruntime-linux-x64-1.22.0" CACHE PATH "ONNX Runtime root")
++endif()
++set(CMAKE_BUILD_RPATH "${SDK_DIR}/lib;${ORT_DIR}/lib")
++# DT_RPATH instead of DT_RUNPATH: found before LD_LIBRARY_PATH, so a terminal with ROS 2 sourced
++# (which carries a different CycloneDDS) cannot swap the SDK's DDS libraries.
++add_link_options(-Wl,--disable-new-dtags)
++# -------------------------------------------------------------------
++
+ include_directories(
+   /usr/include/eigen3
++  ${SDK_DIR}/include
++  ${SDK_DIR}/include/ddscxx # dds
+   /usr/local/include/ddscxx # dds
+   /usr/local/include/iceoryx/v2.0.2 # dds
+   include
+-  ${PROJECT_SOURCE_DIR}/../../thirdparty/onnxruntime-linux-x64-1.22.0/include
++  ${ORT_DIR}/include
+   ${PROJECT_SOURCE_DIR}/../../include/
+ )
+ 
++link_directories(${SDK_DIR}/lib)
++
+ link_libraries(
+   unitree_sdk2 ddsc ddscxx rt pthread # dds
+   libboost_program_options.a libyaml-cpp.a fmt
+-  ${PROJECT_SOURCE_DIR}/../../thirdparty/onnxruntime-linux-x64-1.22.0/lib/libonnxruntime.so
++  ${ORT_DIR}/lib/libonnxruntime.so
+ )
+ 
+ file(GLOB_RECURSE ADD_SRC_LIST
+@@ -26,4 +46,4 @@ file(GLOB_RECURSE ADD_SRC_LIST
+ add_library(${PROJECT_NAME}_lib ${ADD_SRC_LIST})
+ link_libraries(${PROJECT_NAME}_lib)
+ 
+-add_executable(go2_ctrl main.cpp)
+\ No newline at end of file
++add_executable(go2_ctrl main.cpp)
+diff --git a/deploy/robots/go2/config/config.yaml b/deploy/robots/go2/config/config.yaml
+index caba2de..8afddb0 100644
+--- a/deploy/robots/go2/config/config.yaml
++++ b/deploy/robots/go2/config/config.yaml
+@@ -7,6 +7,9 @@ FSM:
+     Velocity:
+       id: 3
+       type: RLBase
++    VelocityRough:
++      id: 4
++      type: RLBase
+   Passive:
+     transitions: 
+       FixStand: LT + A.on_pressed
+@@ -16,6 +19,7 @@ FSM:
+     transitions: 
+       Passive: LT + B.on_pressed
+       Velocity: start.on_pressed
++      VelocityRough: up.on_pressed
+     kp: [60, 80, 80, 60, 80, 80, 60, 80, 80, 60, 80, 80]
+     kd: [5, 4, 4, 5, 4, 4, 5, 4, 4, 5, 4, 4]
+     ts: [0, 1, 2]
+@@ -24,8 +28,16 @@ FSM:
+       [0.0, 1.36, -2.65, 0.0, 1.36, -2.65, 0.0, 1.36, -2.65, 0.0, 1.36, -2.65],
+       [0., 0.8, -1.5, 0., 0.8, -1.5, 0., 0.8, -1.5, 0., 0.8, -1.5],
+     ]
++  # local change: two walking policies, both from go2_lab, kept in the project folder policies/.
++  # Velocity = flat floor, up to 1.0 m/s (the one navigation was tuned with). Keyboard: 2.
++  # VelocityRough = bumps, boxes and steps up to 12 cm, up to 1.5 m/s. Keyboard: 3.
+   Velocity:
+-    transitions: 
++    transitions:
+       Passive: LT + B.on_pressed
+-    policy_dir: ../../../logs/rsl_rl/unitree_go2_velocity
+-    
+\ No newline at end of file
++      VelocityRough: up.on_pressed
++    policy_dir: /path/to/unitree-go2-digital-twin/policies/go2_flat_newton_2026-11-29
++  VelocityRough:
++    transitions:
++      Passive: LT + B.on_pressed
++      Velocity: start.on_pressed
++    policy_dir: /path/to/unitree-go2-digital-twin/policies/go2_rough_newton_2026-12-02
+diff --git a/deploy/robots/go2/include/Types.h b/deploy/robots/go2/include/Types.h
+index bf73116..c22d3c1 100644
+--- a/deploy/robots/go2/include/Types.h
++++ b/deploy/robots/go2/include/Types.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ 
+ #include "unitree/dds_wrapper/robots/go2/go2.h"
++#include "KeyboardRemote.h" // local addition: keyboard stand-in for the gamepad
+ 
+ using LowCmd_t = unitree::robot::go2::publisher::LowCmd;
+-using LowState_t = unitree::robot::go2::subscription::LowState;
+\ No newline at end of file
++// local change: was unitree::robot::go2::subscription::LowState
++using LowState_t = kbremote::LowState;
+diff --git a/deploy/robots/go2/main.cpp b/deploy/robots/go2/main.cpp
+index ffd8159..a039c7f 100644
+--- a/deploy/robots/go2/main.cpp
++++ b/deploy/robots/go2/main.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "FSM/CtrlFSM.h"
+ #include "FSM/State_Passive.h"
+ #include "FSM/State_FixStand.h"
+@@ -26,6 +27,9 @@ void init_fsm_state()
+ 
+ int main(int argc, char** argv)
+ {
++    // local addition: remember which window has keyboard focus now (the terminal we were started from)
++    kbremote::xkeys::init();
++
+     // Load parameters
+     auto vm = param::helper(argc, argv);
+ 
+@@ -33,10 +37,18 @@ int main(int argc, char** argv)
+     std::cout << "     Go2 Controller \n";
+ 
+     // Unitree DDS Config
+-    unitree::robot::ChannelFactory::Instance()->Init(0, vm["network"].as<std::string>());
++    // local change: DDS domain can be overridden (default 0, as on the real robot), so that
++    // several simulators/controllers can run on one machine without hearing each other.
++    const char* domain_env = std::getenv("GO2_DDS_DOMAIN");
++    const int dds_domain = domain_env ? std::atoi(domain_env) : 0;
++    if (dds_domain != 0) std::cout << "DDS domain: " << dds_domain << "\n";
++    unitree::robot::ChannelFactory::Instance()->Init(dds_domain, vm["network"].as<std::string>());
+ 
+     init_fsm_state();
+ 
++    // local addition: accept velocity commands from programs (navigation) on rt/cmd_vel
++    kbremote::cmdvel::start();
++
+     // Initialize FSM
+     auto fsm = std::make_unique<CtrlFSM>(param::config["FSM"]);
+     fsm->start();
+@@ -44,6 +56,13 @@ int main(int argc, char** argv)
+     std::cout << "Press [L2 + A] to enter FixStand mode.\n";
+     std::cout << "And then press [Start] to start controlling the robot.\n";
+ 
++    // local addition: keyboard stand-in for the gamepad
++    std::cout << "Velocity commands are also accepted on DDS topic rt/cmd_vel (ROS 2: /cmd_vel); keys override them.\n";
++    if (kbremote::start()) {
++        std::cout << kbremote::help();
++        std::cout << (kbremote::xkeys::active ? "  Key mode: X11 (keys combine).\n" : "  Key mode: terminal (one direction at a time).\n");
++    }
++
+     while (true)
+     {
+         sleep(1);
+diff --git a/deploy/robots/go2/include/KeyboardRemote.h b/deploy/robots/go2/include/KeyboardRemote.h
+new file mode 100644
+index 0000000..a51ac3e
+--- /dev/null
++++ b/deploy/robots/go2/include/KeyboardRemote.h
+@@ -0,0 +1,338 @@
++// Local addition (not from Unitree): keyboard stand-in for the wireless remote.
++//
++// The Go2 controller switches states on gamepad buttons that arrive inside
++// LowState.wireless_remote. Without a gamepad the simulator sends zeros, so the
++// controller would stay in Passive forever. This header reads keys from the
++// controller's terminal and overlays them on the remote data before the
++// joystick state is extracted. Real remote data still passes through.
++//
++//   1      -> LT + A   (FixStand)
++//   2      -> Start    (Velocity: the flat-floor policy)
++//   3      -> Up       (VelocityRough: the rough-terrain policy)
++//   0      -> LT + B   (Passive)
++//   R      -> Passive + ask the simulator to put the robot back on its feet (topic rt/twin_reset;
++//             nothing listens to it on the real robot)
++//   W / S  -> left stick forward / back   (vx); Shift+W = forward at 1.5 m/s (the policy limit still applies)
++//   A / D  -> left stick left / right     (vy)
++//   Q / E  -> right stick left / right    (yaw)
++//   Space  -> zero velocity
++//
++// Movement keys combine (W+A = forward and left, W+Q = forward while turning) when the real
++// key state is available. A terminal only reports characters, and when two keys are held it
++// repeats just the last one, so combinations cannot be read from it. On an X11 desktop the
++// state of the keys is asked from the X server instead (see xkeys below); that also makes the
++// keys independent of the keyboard layout. Without X11 (SSH, GO2_KEYS=terminal) the old
++// one-direction-at-a-time behaviour is used.
++#pragma once
++
++#include <atomic>
++#include <chrono>
++#include <csignal>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <dlfcn.h>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <sys/select.h>
++#include <termios.h>
++#include <unistd.h>
++
++#include "unitree/dds_wrapper/common/Subscription.h"
++#include "unitree/dds_wrapper/robots/go2/go2.h"
++#include "unitree/idl/ros2/Twist_.hpp"
++#include "unitree/idl/ros2/String_.hpp"
++#include "unitree/robot/channel/channel_publisher.hpp"
++
++namespace kbremote
++{
++inline std::atomic<bool> enabled{false};
++inline std::atomic<int> last_key{0};
++inline std::atomic<bool> last_upper{false}; // the last character was a capital letter (Shift held)
++inline std::atomic<uint32_t> key_seq{0}; // +1 for every character read
++inline termios old_tio;
++inline std::atomic<bool> tio_saved{false};
++
++inline int64_t now_ms()
++{
++    return std::chrono::duration_cast<std::chrono::milliseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++inline void restore_tty()
++{
++    if (tio_saved) tcsetattr(STDIN_FILENO, TCSANOW, &old_tio);
++}
++
++inline void on_signal(int)
++{
++    restore_tty(); // tcsetattr is async-signal-safe
++    _exit(0);
++}
++
++// Put the terminal into "key by key, no echo" mode and start the reader thread.
++// Does nothing when stdin is not a terminal.
++inline bool start()
++{
++    if (enabled) return true;
++    if (!isatty(STDIN_FILENO)) return false;
++    if (tcgetattr(STDIN_FILENO, &old_tio) != 0) return false;
++
++    termios tio = old_tio;
++    tio.c_lflag &= ~(ICANON | ECHO); // ISIG stays on: Ctrl-C still works
++    tio.c_cc[VMIN] = 1;
++    tio.c_cc[VTIME] = 0;
++    if (tcsetattr(STDIN_FILENO, TCSANOW, &tio) != 0) return false;
++    tio_saved = true;
++
++    std::atexit(restore_tty);
++    std::signal(SIGINT, on_signal);
++    std::signal(SIGTERM, on_signal);
++
++    enabled = true;
++    std::thread([] {
++        while (true) {
++            fd_set fds;
++            FD_ZERO(&fds);
++            FD_SET(STDIN_FILENO, &fds);
++            timeval tv{0, 200000};
++            int r = select(STDIN_FILENO + 1, &fds, nullptr, nullptr, &tv);
++            if (r < 0) break;
++            if (r == 0) continue;
++            char c = 0;
++            if (read(STDIN_FILENO, &c, 1) <= 0) break; // stdin closed
++            const bool upper = c >= 'A' && c <= 'Z';
++            if (upper) c = static_cast<char>(c - 'A' + 'a');
++            last_upper = upper;
++            last_key = c;
++            key_seq++;
++        }
++    }).detach();
++    return true;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Velocity commands from a program (navigation): geometry_msgs/Twist on the DDS topic "rt/cmd_vel",
++// which ROS 2 with rmw_cyclonedds_cpp sees as "/cmd_vel". linear.x = forward [m/s], linear.y = left
++// [m/s], angular.z = turn left [rad/s]. The command is used while messages keep arriving (0.5 s
++// timeout) and no movement key is held: the keyboard always wins.
++namespace cmdvel
++{
++using Sub = unitree::robot::SubscriptionBase<geometry_msgs::msg::dds_::Twist_>;
++inline std::shared_ptr<Sub> sub;
++inline std::unique_ptr<unitree::robot::ChannelPublisher<std_msgs::msg::dds_::String_>> reset_pub;
++
++// Call after the DDS ChannelFactory has been initialised.
++inline void start()
++{
++    sub = std::make_shared<Sub>("rt/cmd_vel");
++    sub->set_timeout_ms(500);
++    reset_pub = std::make_unique<unitree::robot::ChannelPublisher<std_msgs::msg::dds_::String_>>("rt/twin_reset");
++    reset_pub->InitChannel();
++}
++
++// Ask the simulator to put the robot back on its feet.
++inline void request_reset()
++{
++    if (!reset_pub) return;
++    std_msgs::msg::dds_::String_ msg;
++    msg.data("reset");
++    reset_pub->Write(msg);
++}
++
++inline bool read(float& vx, float& vy, float& wz)
++{
++    if (!sub || sub->isTimeout()) return false;
++    std::lock_guard<std::mutex> lock(sub->mutex_);
++    vx = static_cast<float>(sub->msg_.linear().x());
++    vy = static_cast<float>(sub->msg_.linear().y());
++    wz = static_cast<float>(sub->msg_.angular().z());
++    return true;
++}
++} // namespace cmdvel
++
++// ---------------------------------------------------------------------------------------------
++// Real key state from the X server. libX11 is loaded at run time, so the controller still builds
++// and runs on machines without X11 (the robot itself).
++namespace xkeys
++{
++inline void* (*open_display)(const char*) = nullptr;
++inline int (*query_keymap)(void*, char*) = nullptr;
++inline unsigned char (*keysym_to_keycode)(void*, unsigned long) = nullptr;
++inline int (*get_input_focus)(void*, unsigned long*, int*) = nullptr;
++
++inline void* display = nullptr;
++inline unsigned long home_window = 0;       // window that had keyboard focus when the controller started
++inline unsigned char keycode[7] = {};       // w s a d q e shift
++inline bool active = false;
++
++// Call first thing in main(), while the terminal the controller was started from still has focus.
++inline void init()
++{
++    const char* mode = std::getenv("GO2_KEYS");
++    if (mode && std::string(mode) == "terminal") return;
++    if (!std::getenv("DISPLAY") || !isatty(STDIN_FILENO)) return;
++    void* lib = dlopen("libX11.so.6", RTLD_NOW | RTLD_LOCAL);
++    if (!lib) return;
++    open_display = reinterpret_cast<void* (*)(const char*)>(dlsym(lib, "XOpenDisplay"));
++    query_keymap = reinterpret_cast<int (*)(void*, char*)>(dlsym(lib, "XQueryKeymap"));
++    keysym_to_keycode = reinterpret_cast<unsigned char (*)(void*, unsigned long)>(dlsym(lib, "XKeysymToKeycode"));
++    get_input_focus = reinterpret_cast<int (*)(void*, unsigned long*, int*)>(dlsym(lib, "XGetInputFocus"));
++    if (!open_display || !query_keymap || !keysym_to_keycode || !get_input_focus) return;
++    display = open_display(nullptr);
++    if (!display) return;
++    const unsigned long keysyms[7] = {'w', 's', 'a', 'd', 'q', 'e', 0xffe1}; // Latin keysyms equal their ASCII codes; 0xffe1 = left Shift
++    for (int i = 0; i < 7; ++i) keycode[i] = keysym_to_keycode(display, keysyms[i]);
++    int revert = 0;
++    get_input_focus(display, &home_window, &revert);
++    active = home_window > 1; // 0 = None, 1 = PointerRoot: no usable focus window
++}
++
++// Fills down[7] (w s a d q e shift). Keys count only while the controller's terminal has focus,
++// so typing in another window does not move the robot.
++inline void poll(bool down[7])
++{
++    for (int i = 0; i < 7; ++i) down[i] = false;
++    unsigned long focus = 0;
++    int revert = 0;
++    get_input_focus(display, &focus, &revert);
++    if (focus != home_window) return;
++    char keys[32] = {};
++    query_keymap(display, keys);
++    for (int i = 0; i < 7; ++i) {
++        const unsigned char c = keycode[i];
++        down[i] = c != 0 && ((keys[c >> 3] >> (c & 7)) & 1);
++    }
++}
++} // namespace xkeys
++
++inline const char* help()
++{
++    return "Keyboard remote (press keys in THIS terminal):\n"
++           "  1 = stand up    2 = walk, flat-floor policy (1.0 m/s)    3 = walk, rough-terrain policy (steps to 12 cm, 1.5 m/s)    0 = relax\n"
++           "  R = simulator only: put a fallen robot back on its feet where it stood before the fall (then 1, 2 or 3)\n"
++           "  W/S = forward/back (Shift+W = 1.5 m/s, policy 3 only)   A/D = left/right   Q/E = turn   Space = stop\n"
++           "  Movement keys can be held together (W+A, W+Q, ...) when this terminal runs on an X11 desktop.\n";
++}
++
++// LowState subscription whose update() overlays keyboard input on the remote data.
++class LowState : public unitree::robot::go2::subscription::LowState
++{
++public:
++    using Base = unitree::robot::go2::subscription::LowState;
++    using SharedPtr = std::shared_ptr<LowState>;
++
++    LowState(std::string topic = "rt/lowstate") : Base(topic) {}
++
++    void update()
++    {
++        if (!enabled && !cmdvel::sub) { Base::update(); return; }
++
++        std::lock_guard<std::mutex> lock(mutex_);
++        unitree::common::REMOTE_DATA_RX key;
++        memcpy(&key, &msg_.wireless_remote()[0], 40);
++
++        const int64_t now = now_ms();
++
++        // --- new key press? ---
++        const uint32_t seq = key_seq;
++        if (seq != seen_seq_) {
++            seen_seq_ = seq;
++            switch (last_key.load()) {
++            case '1': combo_ = STAND;   combo_t0_ = now; break;
++            case '2': combo_ = START;   combo_t0_ = now; break;
++            case '3': combo_ = ROUGH;   combo_t0_ = now; break;
++            case '0': combo_ = RELAX;   combo_t0_ = now; set_axes(0, 0, 0, now); break;
++            case 'r': combo_ = RELAX;   combo_t0_ = now; set_axes(0, 0, 0, now); cmdvel::request_reset(); break;
++            default: break;
++            }
++            if (!xkeys::active) { // terminal only: one direction at a time, from the last character
++                switch (last_key.load()) {
++                case 'w': set_axes(0, last_upper ? kSprint : kAxis, 0, now); break;
++                case 's': set_axes(0, -kAxis, 0, now); break;
++                case 'a': set_axes(-kAxis, 0, 0, now); break; // vy = -lx
++                case 'd': set_axes( kAxis, 0, 0, now); break;
++                case 'q': set_axes(0, 0, -kAxis, now); break; // yaw = -rx
++                case 'e': set_axes(0, 0,  kAxis, now); break;
++                case ' ': set_axes(0, 0, 0, now); break;
++                default: break;
++                }
++            }
++        }
++
++        // --- real key state: every held movement key contributes, so directions add up ---
++        if (xkeys::active && now - xkeys_t_ >= kXPollMs) {
++            xkeys_t_ = now;
++            bool down[7];
++            xkeys::poll(down);
++            set_axes(kAxis * (down[3] - down[2]),  // lx: D - A   (vy = -lx)
++                     (down[6] && down[0] ? kSprint : kAxis) * (down[0] - down[1]),  // ly: W - S   (vx)
++                     kAxis * (down[5] - down[4]),  // rx: E - Q   (yaw = -rx)
++                     now);
++        }
++
++        // --- button combos: hold LT first, then tap the button (like on a gamepad) ---
++        if (combo_ != NONE) {
++            const int64_t t = now - combo_t0_;
++            if (combo_ == START) {
++                if (t < kTapMs) key.RF_RX.btn.components.Start = 1;
++                else combo_ = NONE;
++            } else if (combo_ == ROUGH) {
++                if (t < kTapMs) key.RF_RX.btn.components.up = 1;
++                else combo_ = NONE;
++            } else {
++                if (t < kLeadMs + kTapMs) {
++                    key.RF_RX.btn.components.L2 = 1;
++                    if (t >= kLeadMs) {
++                        if (combo_ == STAND) key.RF_RX.btn.components.A = 1;
++                        else                 key.RF_RX.btn.components.B = 1;
++                    }
++                } else {
++                    combo_ = NONE;
++                }
++            }
++        }
++
++        // --- sticks: a key keeps its direction while it repeats, then times out ---
++        if (now - axes_t_ > kAxisHoldMs) { lx_ = ly_ = rx_ = 0.f; }
++        float vx = 0.f, vy = 0.f, wz = 0.f;
++        if (lx_ != 0.f || ly_ != 0.f || rx_ != 0.f) {
++            key.RF_RX.lx = lx_;
++            key.RF_RX.ly = ly_;
++            key.RF_RX.rx = rx_;
++        } else if (cmdvel::read(vx, vy, wz)) {
++            // The controller reads the sticks as velocities: vx = ly, vy = -lx, yaw rate = -rx,
++            // and clamps them to the ranges the policy was trained on.
++            key.RF_RX.ly = vx;
++            key.RF_RX.lx = -vy;
++            key.RF_RX.rx = -wz;
++        }
++
++        joystick.extract(key);
++    }
++
++private:
++    enum Combo { NONE, STAND, START, ROUGH, RELAX };
++
++    void set_axes(float lx, float ly, float rx, int64_t now)
++    {
++        lx_ = lx; ly_ = ly; rx_ = rx; axes_t_ = now;
++    }
++
++    static constexpr float kSprint = 1.5f;      // forward speed with Shift held [m/s]; a policy trained to less clamps it
++    static constexpr float kAxis = 1.0f;        // stick deflection for a held key (full: the policy limits apply)
++    static constexpr int64_t kLeadMs = 200;     // LT held alone before the button
++    static constexpr int64_t kTapMs = 200;      // how long the button stays down
++    static constexpr int64_t kAxisHoldMs = 600; // covers the terminal's key-repeat delay
++    static constexpr int64_t kXPollMs = 20;     // how often the X server is asked for the key state
++
++    uint32_t seen_seq_ = 0;
++    Combo combo_ = NONE;
++    int64_t combo_t0_ = 0;
++    float lx_ = 0.f, ly_ = 0.f, rx_ = 0.f;
++    int64_t axes_t_ = 0;
++    int64_t xkeys_t_ = 0;
++};
++
++} // namespace kbremote
