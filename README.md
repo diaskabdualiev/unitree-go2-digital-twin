@@ -148,6 +148,40 @@ traffic-rule demo, not multi-robot physics.
 
 ![Fleet](docs/images/fleet_top.jpg)
 
+## Obstacle course (Go2 Rescue)
+
+The same repository holds the earlier obstacle-course project: three Alem Techfest 2026 courses rebuilt in
+simulation and walked back to back, 15.4 m in total. The course itself (USD scene, waypoints, box geometry)
+is published as a dataset: [diasAiMaster/unitree-go2-rescue-course](https://huggingface.co/datasets/diasAiMaster/unitree-go2-rescue-course).
+
+![Obstacle course](docs/images/rescue_corridor.jpg)
+
+- **pallets:** slatted decks at 16.6 cm with pits between them;
+- **K-rails:** a raised floor with 10 cm rails and two barriers to walk around;
+- **tilted tiles:** plywood plates up to 14°.
+
+| Policy | What the robot sees | Whole course, 30 runs (seed 7) |
+|---|---|---|
+| `policies/go2_corridor_heightmap_2026-12-06/model_8398.pt` | 45 proprioceptive numbers + 187-point height map | 29 of 30 |
+| `policies/go2_corridor_blind_2026-12-07/model_9997.pt` | 45 proprioceptive numbers only (blind) | 30 of 30 |
+| `policies/go2_rough_newton_2026-12-02` (no course training) | blind | 0 of 10 |
+
+Both course policies went through the same two stages: random course-like terrain
+(`Unitree-Go2-Velocity-Arena`), then starts along the course route (`Unitree-Go2-Corridor-Train`). The blind one
+was trained by `go2_lab/blind_baseline.sh`. On a fixed course, training on that course mattered more than the
+sensor; on random obstacles the blind policy finished 13 of 30. A new course would be the real test.
+
+The ready course scene is in the Hugging Face dataset; put it at `assets/arena/corridor.usdc`, then:
+
+```bash
+cd IsaacLab && GO2_RUNS=30 LD_PRELOAD=/lib/aarch64-linux-gnu/libgomp.so.1 uv run --no-sync \
+  python ../go2_lab/corridor_run.py --task Unitree-Go2-Corridor --checkpoint ../policies/go2_corridor_heightmap_2026-12-06/model_8398.pt
+```
+
+`scenes/arena.py` is the generator the scene was made with. The layout was read from photos of the real courses
+and the tilted-tiles floor comes from the organisers' CAD file; neither is included, so the generator does not
+run as is.
+
 ## Limitations
 
 - Simulation only; nothing here has run on a real Go2 yet.
@@ -159,6 +193,7 @@ traffic-rule demo, not multi-robot physics.
 - Walking policies: [flat](https://huggingface.co/diasAiMaster/unitree-go2-walk-flat-isaaclab),
   [rough](https://huggingface.co/diasAiMaster/unitree-go2-walk-rough-isaaclab)
 - Obstacle course: [diasAiMaster/unitree-go2-rescue-course](https://huggingface.co/datasets/diasAiMaster/unitree-go2-rescue-course)
+- Unitree G1 dance from a single video: [GitHub](https://github.com/diaskabdualiev/g1-dance-from-video), [Hugging Face](https://huggingface.co/diasAiMaster/unitree-g1-dance-from-video)
 
 ## License
 
